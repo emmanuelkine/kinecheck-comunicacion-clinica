@@ -24,10 +24,11 @@ test("admin Preview loads and controls the dashboard through its owner-checked s
   assert.match(source, /JSON\.stringify\(preview \? \{ operation: "control", payload \} : payload\)/);
 });
 
-test("password recovery requires a verified Staging session before opening the dashboard", () => {
+test("password recovery requires a verified Staging session before opening Academy", () => {
   assert.match(source, /result\?\.project !== "staging"/);
   assert.match(source, /!result\?\.session\?\.access_token/);
-  assert.match(source, /saveSession\(result\.session\);/);
-  assert.match(source, /await loadDashboard\(\);/);
+  assert.match(source, /saveSession\(result\.session\);[\s\S]+if \(openAcademyIfRequested\(\)\) return;/);
+  assert.match(source, /location\.replace\("\/admin\/academy\/"\)/);
+  assert.match(source, /state\.session\?\.access_token && !openAcademyIfRequested\(\)/);
   assert.doesNotMatch(source, /Contraseña actualizada y acceso Academy verificado\. Ya puedes ingresar\./);
 });

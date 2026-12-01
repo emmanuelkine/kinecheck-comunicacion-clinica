@@ -54,6 +54,14 @@
     return hostname.endsWith(`.${PAGES_PROJECT_HOST}`) && hostname !== PAGES_PROJECT_HOST;
   }
 
+  function openAcademyIfRequested() {
+    if (!isCloudflarePreview()) return false;
+    const params = new URLSearchParams(location.search);
+    if (!params.has("academy") && !params.has("academy_recovery")) return false;
+    location.replace("/admin/academy/");
+    return true;
+  }
+
   function beginRecovery() {
     if (!isCloudflarePreview()) return false;
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
@@ -384,6 +392,7 @@
     button.textContent = "Verificando…";
     try {
       await login($("#admin-email").value.trim().toLowerCase(), $("#admin-password").value);
+      if (openAcademyIfRequested()) return;
       await loadDashboard();
     } catch (error) {
       clearSession();
@@ -420,6 +429,7 @@
       $("#admin-new-password").value = "";
       $("#admin-confirm-password").value = "";
       $("#recovery-view").hidden = true;
+      if (openAcademyIfRequested()) return;
       await loadDashboard();
       setMessage("Contraseña actualizada. Acceso de propietario validado en KineCheck Staging.");
     } catch (error) {
@@ -451,6 +461,6 @@
 
   if (!beginRecovery()) {
     state.session = readSession();
-    if (state.session?.access_token) loadDashboard().catch(() => clearSession());
+    if (state.session?.access_token && !openAcademyIfRequested()) loadDashboard().catch(() => clearSession());
   }
 })();
