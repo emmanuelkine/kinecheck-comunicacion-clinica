@@ -102,6 +102,9 @@ export async function onRequestPost({ request }) {
 
   try {
     const user = await fetchUser(authorization);
+    if (!user) {
+      return json({ message: "El enlace de recuperación no es válido o venció. Solicita uno nuevo." }, 401);
+    }
     if (String(user?.email || "").trim().toLowerCase() !== OWNER_EMAIL) {
       return json({ message: "El enlace no corresponde al propietario autorizado." }, 403);
     }

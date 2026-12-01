@@ -45,6 +45,19 @@ test("password recovery refuses a valid token belonging to a non-owner", async (
   assert.equal(calls[0].options.method, "GET");
 });
 
+test("password recovery identifies an expired recovery session without misclassifying the owner", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url: String(url), options });
+    return Response.json({ message: "invalid JWT" }, { status: 401 });
+  });
+  const response = await onRequestPost({ request: request() });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).message, "El enlace de recuperación no es válido o venció. Solicita uno nuevo.");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/auth\/v1\/user$/);
+});
+
 test("password recovery updates only the staging owner, proves the new password and opens an owner session", async (t) => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
