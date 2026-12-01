@@ -52,3 +52,12 @@ test('Academy preview proxy fails closed when platform-context does not prove ow
   globalThis.fetch = async () => Response.json({ owner: false });
   assert.equal((await onRequestPost({ request: request() })).status, 403);
 });
+
+test('Academy preview proxy distinguishes an expired bearer session for safe refresh', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => Response.json({ message: 'invalid JWT' }, { status: 401 });
+  const response = await onRequestPost({ request: request() });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).message, 'La sesión administrativa venció.');
+});

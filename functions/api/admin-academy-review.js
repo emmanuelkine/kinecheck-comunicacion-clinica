@@ -53,7 +53,7 @@ async function readInput(request) {
   return { body, raw };
 }
 
-async function isOwner(authorization) {
+async function ownerStatus(authorization) {
   const response = await fetch(`${SUPABASE_URL}/functions/v1/academy-admin-review`, {
     method: "POST",
     cache: "no-store",
@@ -65,9 +65,10 @@ async function isOwner(authorization) {
     body: JSON.stringify({ operation: "authorization_probe" }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) return false;
+  if (response.status === 401) return "unauthorized";
+  if (!response.ok) return "forbidden";
   const account = await response.json().catch(() => ({}));
-  return account.owner === true;
+  return account.owner === true ? "owner" : "forbidden";
 }
 
 export async function onRequestPost({ request }) {
@@ -79,7 +80,9 @@ export async function onRequestPost({ request }) {
   if (!input) return json({ message: "Solicitud inválida." }, 400);
 
   try {
-    if (!(await isOwner(authorization))) return json({ message: "Acceso administrativo no autorizado." }, 403);
+    const access = await ownerStatus(authorization);
+    if (access === "unauthorized") return json({ message: "La sesión administrativa venció." }, 401);
+    if (access !== "owner") return json({ message: "Acceso administrativo no autorizado." }, 403);
     const response = await fetch(`${SUPABASE_URL}/functions/v1/academy-admin-review`, {
       method: "POST",
       cache: "no-store",

@@ -67,6 +67,11 @@ function readAdminSession() {
   catch { return null; }
 }
 
+function saveAdminSession(session) {
+  sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+  document.dispatchEvent(new Event('kinecheck:admin-session'));
+}
+
 function clearAdminSession() {
   sessionStorage.removeItem(ADMIN_SESSION_KEY);
   document.dispatchEvent(new Event('kinecheck:admin-session'));
@@ -79,6 +84,21 @@ function isCloudflarePreview() {
 
 function isLocalPreview() {
   return location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname.toLowerCase());
+}
+
+async function refreshPreviewAdminSession(session) {
+  if (!isCloudflarePreview() || !session?.refresh_token) return null;
+  const response = await fetch('/api/admin-preview-refresh', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: session.refresh_token }),
+  });
+  const refreshed = await response.json().catch(() => ({}));
+  if (!response.ok || refreshed?.project !== 'staging' || refreshed?.owner !== true || !refreshed?.access_token || !refreshed?.refresh_token) return null;
+  saveAdminSession(refreshed);
+  return refreshed;
 }
 
 function integratedOperation(url, options = {}) {
@@ -99,24 +119,29 @@ function integratedOperation(url, options = {}) {
 }
 
 async function integratedFetch(url, options = {}) {
-  const session = readAdminSession();
+  let session = readAdminSession();
   if (!session?.access_token) {
     location.replace('/admin/?academy=auth-required');
     throw new Error('Se requiere una sesión administrativa autorizada.');
   }
   const proxy = isCloudflarePreview() || isLocalPreview();
-  const response = await fetch(proxy ? '/api/admin-academy-review' : `${SUPABASE_URL}/functions/v1/academy-admin-review`, {
-    method: 'POST',
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: {
-      ...(proxy ? {} : { apikey: SUPABASE_KEY }),
-      Authorization: `Bearer ${session.access_token}`,
-      'Content-Type': 'application/json',
-      'X-KC-Review': '1',
-    },
-    body: JSON.stringify(integratedOperation(url, options)),
-  });
+  const requestWith = (activeSession) => fetch(proxy ? '/api/admin-academy-review' : `${SUPABASE_URL}/functions/v1/academy-admin-review`, {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: {
+        ...(proxy ? {} : { apikey: SUPABASE_KEY }),
+        Authorization: `Bearer ${activeSession.access_token}`,
+        'Content-Type': 'application/json',
+        'X-KC-Review': '1',
+      },
+      body: JSON.stringify(integratedOperation(url, options)),
+    });
+  let response = await requestWith(session);
+  if (response.status === 401) {
+    session = await refreshPreviewAdminSession(session);
+    if (session) response = await requestWith(session);
+  }
   if (response.status === 401) {
     clearAdminSession();
     location.replace('/admin/?academy=session-expired');
