@@ -37,4 +37,6 @@
   <url><loc>https://kinecheck.cl/editorial/</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://kinecheck.cl/gratis/profesionales/</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://kinecheck.cl/gratis/pacientes/</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://kinecheck.cl/gratis/profesionales/dolor-persistente-decision-clinica/</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://kinecheck.cl/gratis/pacientes/atencion-dolor-persistente/</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
 </urlset>
