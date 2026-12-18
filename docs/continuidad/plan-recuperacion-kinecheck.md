@@ -1,6 +1,6 @@
 # Plan de recuperación KineCheck
 
-Última actualización: 30 de agosto de 2026
+Última actualización: 18 de diciembre de 2026
 
 ## Objetivo
 
@@ -10,9 +10,9 @@ Recuperar la configuración y los datos operativos de KineCheck después de una 
 
 El workflow `KineCheck Disaster Recovery v2`:
 
-1. Exporta el esquema `public` de Supabase mediante PostgreSQL 17.
+1. Exporta los esquemas de aplicación `public` y `campus_internal` de Supabase mediante PostgreSQL 17. El segundo contiene las funciones privadas de Campus que necesita la API pública. No exporta los esquemas `auth` ni `storage`.
 2. Calcula una huella SHA-256 del respaldo.
-3. Restaura el archivo en una base PostgreSQL temporal.
+3. Restaura el archivo en una base PostgreSQL temporal: reconstruye las dependencias conocidas (roles sin login, `pgcrypto`, tablas Auth mínimas sin datos reales de Auth), restaura pre-data y data, inserta únicamente IDs referenciados desde el dump y aplica las constraints en post-data. Una dependencia no revisada detiene la ejecución.
 4. Comprueba tablas y funciones críticas.
 5. Registra conteos restaurados y manifiesto técnico.
 6. Cifra el respaldo con AES-256-CBC, PBKDF2 y 250.000 iteraciones.
@@ -21,7 +21,7 @@ El workflow `KineCheck Disaster Recovery v2`:
 9. Elimina el dump y toda copia temporal sin cifrar antes de subir el artefacto.
 10. Conserva el paquete cifrado en GitHub Actions durante 30 días.
 
-Los eventos `push` y `pull_request` ejecutan únicamente el validador estático del contrato. El respaldo real se ejecuta solo por agenda o despacho manual, porque requiere secretos de producción.
+Los eventos `push` y `pull_request` ejecutan únicamente el validador estático del contrato. El respaldo real se ejecuta solo por agenda o despacho manual desde `main`, porque requiere secretos de producción. El workflow histórico `KineCheck Backup and Restore Drill` reutiliza el mismo procedimiento v2 para evitar criterios divergentes.
 
 ## Secretos requeridos
 
@@ -59,12 +59,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 250000 \
 ```
 
 4. Crear una base PostgreSQL temporal vacía.
-5. Restaurar con PostgreSQL 17:
-
-```bash
-pg_restore --no-owner --no-acl --exit-on-error \
-  --dbname=<BASE_TEMPORAL> kinecheck-public.dump
-```
+5. Seguir el bloque de inventario y restauración por secciones del workflow v2 con PostgreSQL 17 en una instancia aislada. No usar un `pg_restore` directo sobre una base vacía sin las dependencias inventariadas. Las tablas Auth temporales son placeholders; no se deben emplear para autenticación real.
 
 6. Comparar tablas, funciones, conteos y configuración con el manifiesto.
 7. Destruir el entorno temporal y borrar el archivo sin cifrar.
@@ -72,7 +67,8 @@ pg_restore --no-owner --no-acl --exit-on-error \
 
 ## Alcance no cubierto por este paquete
 
-- Usuarios y configuración administrada por Supabase Auth.
+- Usuarios, sesiones y configuración administrada por Supabase Auth.
+- Propietarios y ACL de producción (se exporta con `--no-owner --no-acl`); deben reconstruirse y probarse por separado antes de habilitar accesos.
 - Archivos binarios alojados en Supabase Storage.
 - Secretos de Supabase, GitHub, Cloudflare, Hotmart o correo.
 - Configuración de DNS y cuenta de Cloudflare.
@@ -82,11 +78,11 @@ Estos componentes requieren inventario y procedimientos separados. El checklist 
 
 ## Estado y criterio de cierre de #10
 
-La restauración lógica interna ya fue verificada. El respaldo externo permanece bloqueado mientras no existan en GitHub Actions `SUPABASE_DB_URL` y `BACKUP_ENCRYPTION_PASSPHRASE`.
+La restauración lógica interna ya fue verificada. En diciembre se confirmó que el volcado se genera con los secretos configurados, pero la restauración/inventario fallaban por dependencias de Auth y Campus. La corrección propuesta incluye los esquemas de aplicación y sustituye el procedimiento histórico por una invocación de v2. El cierre exige una ejecución real posterior satisfactoria; la aprobación del contrato estático no basta.
 
 La incidencia #10 no se puede cerrar hasta que exista una ejecución verde que genere el paquete cifrado, restaure el dump en PostgreSQL 17 y conserve sus artefactos, y hasta que los procedimientos separados de Storage y Auth hayan sido ejecutados con evidencia. Configurar los secretos requiere autorización del propietario; este plan no crea ni cambia credenciales.
 
-El respaldo del esquema `public` no contiene los binarios de Storage ni usuarios de Auth. Tampoco reemplaza el respaldo de Edge Functions, secretos por nombre, configuración de proveedores, DNS o Cloudflare.
+El respaldo de esquemas de aplicación no contiene los binarios de Storage ni usuarios/sesiones de Auth. Los datos de aplicación pueden ser sensibles: custodiar el paquete cifrado y la frase de forma separada y limitar el acceso; el artefacto de GitHub no sustituye una copia independiente y privada. Tampoco reemplaza el respaldo de Edge Functions, secretos por nombre, configuración de proveedores, DNS o Cloudflare.
 
 ## Frecuencia
 

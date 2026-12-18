@@ -2,18 +2,26 @@ name: KineCheck Disaster Recovery v2
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      SUPABASE_DB_URL:
+        required: true
+      BACKUP_ENCRYPTION_PASSPHRASE:
+        required: true
   schedule:
     - cron: "30 09 * * 0"
   push:
     branches: [main]
     paths:
       - ".github/workflows/kinecheck-disaster-recovery-v2.yml"
+      - ".github/workflows/backup-restore-drill.yml"
       - "scripts/validate-disaster-recovery.mjs"
       - "docs/continuidad/plan-recuperacion-kinecheck.md"
       - "docs/continuidad/recuperacion-servicios-administrados.md"
   pull_request:
     paths:
       - ".github/workflows/kinecheck-disaster-recovery-v2.yml"
+      - ".github/workflows/backup-restore-drill.yml"
       - "scripts/validate-disaster-recovery.mjs"
       - "docs/continuidad/plan-recuperacion-kinecheck.md"
       - "docs/continuidad/recuperacion-servicios-administrados.md"
@@ -38,9 +46,9 @@ jobs:
         run: node scripts/validate-disaster-recovery.mjs
 
   backup-restore-verify:
-    name: Encrypted public-schema backup and PostgreSQL 17 restore
+    name: Encrypted application-schema backup and PostgreSQL 17 restore
     needs: contract-check
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -87,7 +95,7 @@ jobs:
           echo "::add-mask::${SUPABASE_DB_URL}"
           echo "::add-mask::${BACKUP_ENCRYPTION_PASSPHRASE}"
 
-      - name: Create public-schema database dump
+      - name: Create application-schema database dump
         shell: bash
         run: |
           set -euo pipefail
@@ -95,8 +103,8 @@ jobs:
           docker run --rm \
             -e SUPABASE_DB_URL \
             -v "$PWD/disaster-recovery:/backup" \
-            postgres:17 \
-            bash -lc 'pg_dump "$SUPABASE_DB_URL" --format=custom --compress=9 --no-owner --no-acl --schema=public --file=/backup/kinecheck-public.dump'
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
+            bash -lc 'pg_dump "$SUPABASE_DB_URL" --format=custom --compress=9 --no-owner --no-acl --schema=public --schema=campus_internal --file=/backup/kinecheck-public.dump'
           test -s disaster-recovery/kinecheck-public.dump
           sha256sum disaster-recovery/kinecheck-public.dump | tee disaster-recovery/kinecheck-public.dump.sha256
 
@@ -106,7 +114,7 @@ jobs:
           set -euo pipefail
           docker run --rm \
             -v "$PWD/disaster-recovery:/backup" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             pg_restore \
               --schema-only \
               --no-owner \
@@ -115,13 +123,13 @@ jobs:
               /backup/kinecheck-public.dump
 
           docker run --rm \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql "$SUPABASE_DB_URL" \
               --no-psqlrc \
               --set=ON_ERROR_STOP=1 \
               --tuples-only \
               --no-align \
-              --command="select nspname from pg_catalog.pg_namespace where nspname <> 'public' and nspname <> 'information_schema' and nspname !~ '^pg_' order by nspname" \
+              --command="select nspname from pg_catalog.pg_namespace where nspname not in ('public', 'campus_internal', 'information_schema') and nspname !~ '^pg_' order by nspname" \
             > disaster-recovery/source-nonpublic-schemas.txt
 
           : > disaster-recovery/public-external-schema-references.txt
@@ -144,7 +152,7 @@ jobs:
             echo "::error::The public dump has an unreviewed external schema dependency"
             exit 1
           fi
-          for reference in auth.jwt auth.users auth.uid extensions.digest; do
+          for reference in auth.jwt auth.sessions auth.users auth.uid extensions.digest; do
             if ! grep -Fq "$reference" disaster-recovery/kinecheck-public-schema.sql; then
               echo "::error::Missing reviewed external dependency ${reference}"
               exit 1
@@ -154,7 +162,7 @@ jobs:
             disaster-recovery/kinecheck-public-schema.sql \
             | sort -u \
             > disaster-recovery/public-external-object-references.txt
-          printf '%s\n' auth.jwt auth.uid auth.users extensions.digest \
+          printf '%s\n' auth.jwt auth.sessions auth.uid auth.users extensions.digest \
             > disaster-recovery/expected-external-objects.txt
           if ! diff -u \
             disaster-recovery/expected-external-objects.txt \
@@ -183,7 +191,7 @@ jobs:
           done < disaster-recovery/restore-roles.txt
 
           docker run --rm \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql "$SUPABASE_DB_URL" \
               --no-psqlrc \
               --set=ON_ERROR_STOP=1 \
@@ -199,7 +207,8 @@ jobs:
                   ref_att.attname,
                   pg_catalog.format_type(ref_att.atttypid, ref_att.atttypmod),
                   pg_catalog.cardinality(c.conkey),
-                  c.conname
+                  c.conname,
+                  src_ns.nspname
                 from pg_catalog.pg_constraint c
                 join pg_catalog.pg_class src on src.oid = c.conrelid
                 join pg_catalog.pg_namespace src_ns on src_ns.oid = src.relnamespace
@@ -213,21 +222,22 @@ jobs:
                 join pg_catalog.pg_attribute ref_att
                   on ref_att.attrelid = ref.oid and ref_att.attnum = ref_key.attnum
                 where c.contype = 'f'
-                  and src_ns.nspname = 'public'
-                  and ref_ns.nspname <> 'public'
+                  and src_ns.nspname in ('public', 'campus_internal')
+                  and ref_ns.nspname not in ('public', 'campus_internal')
                 order by c.conname, src_key.ord
               " \
             > disaster-recovery/public-external-fks.tsv
           test -s disaster-recovery/public-external-fks.tsv
 
-          while IFS='|' read -r source_table source_column target_schema target_table target_column target_type key_width constraint_name; do
+          while IFS='|' read -r source_table source_column target_schema target_table target_column target_type key_width constraint_name source_schema; do
             for identifier in "$source_table" "$source_column" "$constraint_name"; do
               if [[ ! "$identifier" =~ ^[A-Za-z_][A-Za-z0-9_$]*$ ]]; then
                 echo "::error::Unsafe identifier in external FK inventory"
                 exit 1
               fi
             done
-            if [ "$target_schema" != "auth" ] || \
+            if [ "$source_schema" != "public" ] || \
+               [ "$target_schema" != "auth" ] || \
                [ "$target_table" != "users" ] || \
                [ "$target_column" != "id" ] || \
                [ "$target_type" != "uuid" ] || \
@@ -244,7 +254,7 @@ jobs:
           docker run --rm --network host \
             -e PGPASSWORD="$PGPASSWORD" \
             -v "$PWD/disaster-recovery:/backup" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql \
               --host=127.0.0.1 \
               --port=5432 \
@@ -255,7 +265,8 @@ jobs:
               --command='
                 DROP SCHEMA IF EXISTS public CASCADE;
                 CREATE SCHEMA auth;
-                CREATE TABLE auth.users (id uuid PRIMARY KEY, email text);
+                CREATE TABLE auth.users (id uuid PRIMARY KEY, email text, email_confirmed_at timestamptz, banned_until timestamptz);
+                CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid, not_after timestamptz);
                 CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT jsonb_build_object() $$;
                 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
                 CREATE SCHEMA extensions;
@@ -266,7 +277,7 @@ jobs:
             docker run --rm --network host \
               -e PGPASSWORD="$PGPASSWORD" \
               -v "$PWD/disaster-recovery:/backup" \
-              postgres:17 \
+              postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
               pg_restore \
                 --host=127.0.0.1 \
                 --port=5432 \
@@ -276,11 +287,11 @@ jobs:
                 --no-acl \
                 --section="$section" \
                 --exit-on-error \
-                /backup/kinecheck-public.dump
+                /backup/kinecheck-public.dump 2>/dev/null || { echo "::error::Restore failed in ${section} (raw PostgreSQL error suppressed to protect data)"; exit 1; }
           done
 
           : > disaster-recovery/auth-user-stub-seed.sql
-          while IFS='|' read -r source_table source_column target_schema target_table target_column target_type key_width constraint_name; do
+          while IFS='|' read -r source_table source_column target_schema target_table target_column target_type key_width constraint_name source_schema; do
             printf 'INSERT INTO auth.users (id) SELECT DISTINCT "%s" FROM public."%s" WHERE "%s" IS NOT NULL ON CONFLICT DO NOTHING;\n' \
               "$source_column" "$source_table" "$source_column" \
               >> disaster-recovery/auth-user-stub-seed.sql
@@ -288,7 +299,7 @@ jobs:
           docker run --rm --network host \
             -e PGPASSWORD="$PGPASSWORD" \
             -v "$PWD/disaster-recovery:/backup" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql \
               --host=127.0.0.1 \
               --port=5432 \
@@ -300,7 +311,7 @@ jobs:
           docker run --rm --network host \
             -e PGPASSWORD="$PGPASSWORD" \
             -v "$PWD/disaster-recovery:/backup" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             pg_restore \
               --host=127.0.0.1 \
               --port=5432 \
@@ -310,12 +321,12 @@ jobs:
               --no-acl \
               --section=post-data \
               --exit-on-error \
-              /backup/kinecheck-public.dump
+              /backup/kinecheck-public.dump 2>/dev/null || { echo "::error::Restore failed in post-data (raw PostgreSQL error suppressed to protect data)"; exit 1; }
 
           expected_external_fks=$(wc -l < disaster-recovery/public-external-fks.tsv | tr -d ' ')
           restored_external_fks=$(docker run --rm --network host \
             -e PGPASSWORD="$PGPASSWORD" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql \
               --host=127.0.0.1 \
               --port=5432 \
@@ -331,15 +342,15 @@ jobs:
                 join pg_catalog.pg_class ref on ref.oid = c.confrelid
                 join pg_catalog.pg_namespace ref_ns on ref_ns.oid = ref.relnamespace
                 where c.contype = 'f'
-                  and src_ns.nspname = 'public'
-                  and ref_ns.nspname <> 'public'
+                  and src_ns.nspname in ('public', 'campus_internal')
+                  and ref_ns.nspname not in ('public', 'campus_internal')
                   and c.convalidated
               " | tr -d '[:space:]')
           test "$restored_external_fks" = "$expected_external_fks"
 
           copied_auth_rows=$(docker run --rm --network host \
             -e PGPASSWORD="$PGPASSWORD" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             psql \
               --host=127.0.0.1 \
               --port=5432 \
@@ -350,6 +361,8 @@ jobs:
               --command="select count(*) from auth.users where email is not null" \
             | tr -d '[:space:]')
           test "$copied_auth_rows" = "0"
+          # Auth stubs are only for referential integrity. Never copy real auth sessions.
+          test "$(psql -h 127.0.0.1 -U postgres -d kinecheck_restore -Atc 'select count(*) from auth.sessions')" = "0"
 
       - name: Validate restored application structure
         shell: bash
@@ -363,6 +376,8 @@ jobs:
             kinecheck_access_policy
             platform_feature_flags
             platform_cases
+            platform_case_events
+            beta_applications
             platform_user_preferences
             kinecheck_legal_acceptances
             kinecheck_support_requests
@@ -389,6 +404,10 @@ jobs:
             fi
           done
 
+          # Validate actual restored Campus routines, not dummy function implementations.
+          campus_routines=$(psql -h 127.0.0.1 -U postgres -d kinecheck_restore -Atc "select to_regprocedure('campus_internal.campus_dispatch(text,jsonb)') is not null and to_regprocedure('campus_internal.campus_actor()') is not null and to_regprocedure('public.campus_api(text,jsonb)') is not null")
+          test "$campus_routines" = "t"
+
           psql -h 127.0.0.1 -U postgres -d kinecheck_restore -Atc "select json_build_object(
             'course_access', (select count(*) from public.course_access),
             'product_grants', (select count(*) from public.hotmart_product_grants),
@@ -412,7 +431,7 @@ jobs:
             "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
             "repository": "${GITHUB_REPOSITORY}",
             "commit": "${GITHUB_SHA}",
-            "scope": "public_schema",
+            "scope": "public_and_campus_internal",
             "postgres_version": "17",
             "dump_sha256": "${checksum}",
             "restore_validation": "passed",
@@ -422,7 +441,7 @@ jobs:
           }
           EOF
           jq -e '
-            .scope == "public_schema" and
+            .scope == "public_and_campus_internal" and
             .postgres_version == "17" and
             .restore_validation == "passed" and
             .storage_objects_included == false and
@@ -469,7 +488,7 @@ jobs:
           test "$actual_checksum" = "$expected_checksum"
           docker run --rm \
             -v "${RUNNER_TEMP}:/verify:ro" \
-            postgres:17 \
+            postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3 \
             pg_restore --list /verify/kinecheck-public.verify.dump > /dev/null
 
           sha256sum disaster-recovery/kinecheck-public.dump.enc > disaster-recovery/kinecheck-public.dump.enc.sha256
@@ -518,7 +537,7 @@ jobs:
               echo
               echo "Temporary PostgreSQL restore: **passed**"
               echo
-              echo "Scope: public schema. Supabase Storage objects and Auth users require separate recovery procedures."
+              echo "Scope: public and campus_internal application schemas. Supabase Storage, Auth users/sessions, and ACL recovery require separate procedures."
             else
               echo "Backup package was not created. Review the failed step and required repository secrets."
             fi
