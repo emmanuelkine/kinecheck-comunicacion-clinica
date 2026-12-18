@@ -47,9 +47,9 @@ const academy = read("academy/academy-v39.js");
 assert.match(academy, /course\.status === "preparing" \? "Versión en desarrollo" : "Acceso KineCheck"/);
 
 const academyHtml = read("academy/index.html");
-const versionMatches = [...academyHtml.matchAll(/20261003-route-hardening1/g)];
+const versionMatches = [...academyHtml.matchAll(/20261218-render-stability1/g)];
 assert.ok(versionMatches.length >= 15, "Academy direct assets must share the new cache version");
-assert.doesNotMatch(academyHtml, /20261002-final-assessment1/);
+assert.doesNotMatch(academyHtml, /20261002-final-assessment1|20261003-route-hardening1/);
 
 const sitemap = read("sitemap.xml");
 assert.match(sitemap, /productos\/dolor-musculoesqueletico\//);
