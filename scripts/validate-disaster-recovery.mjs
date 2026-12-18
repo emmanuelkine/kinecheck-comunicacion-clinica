@@ -3,11 +3,12 @@ import { readFile } from "node:fs/promises";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
-const [workflow, plan, managedServices, edgeInventory] = await Promise.all([
+const [workflow, plan, managedServices, edgeInventory, legacy] = await Promise.all([
   read(".github/workflows/kinecheck-disaster-recovery-v2.yml"),
   read("docs/continuidad/plan-recuperacion-kinecheck.md"),
   read("docs/continuidad/recuperacion-servicios-administrados.md"),
   read("docs/continuidad/inventario-edge-functions-2026-08-30.md"),
+  read(".github/workflows/backup-restore-drill.yml"),
 ]);
 
 const requireTokens = (source, tokens, label) => {
@@ -20,7 +21,13 @@ requireTokens(workflow, [
   "image: postgres:17",
   "postgres:17",
   "pg_dump",
-  "--schema=public",
+  "--schema=public --schema=campus_internal",
+  '"scope": "public_and_campus_internal"',
+  "workflow_call:",
+  "github.ref == 'refs/heads/main'",
+  "campus_internal.campus_dispatch(text,jsonb)",
+  "campus_internal.campus_actor()",
+  "select count(*) from auth.sessions",
   "Inventory external dependencies in public dump",
   "kinecheck-public-schema.sql",
   "public-external-schema-references.txt",
@@ -77,7 +84,8 @@ requireTokens(restoreBlock, [
   "--set=ON_ERROR_STOP=1",
   "DROP SCHEMA IF EXISTS public CASCADE;",
   "CREATE SCHEMA auth;",
-  "CREATE TABLE auth.users (id uuid PRIMARY KEY, email text);",
+  "CREATE TABLE auth.users (id uuid PRIMARY KEY, email text, email_confirmed_at timestamptz, banned_until timestamptz);",
+  "CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid, not_after timestamptz);",
   "CREATE FUNCTION auth.jwt() RETURNS jsonb",
   "CREATE FUNCTION auth.uid() RETURNS uuid",
   "CREATE SCHEMA extensions;",
@@ -129,6 +137,7 @@ requireTokens(dependencyBlock, [
   "expected-external-objects.txt",
   "printf '%s\\n' auth extensions",
   "auth.jwt",
+  "auth.sessions",
   "auth.users",
   "auth.uid",
   "extensions.digest",
@@ -136,6 +145,7 @@ requireTokens(dependencyBlock, [
   "anon|authenticated|service_role",
   "public-external-fks.tsv",
   "target_schema",
+  'source_schema" != "public"',
   'target_schema" != "auth"',
   'target_table" != "users"',
   'target_column" != "id"',
@@ -229,4 +239,11 @@ requireTokens(edgeInventory, [
   "fuente autorizada y trazable",
 ], "inventario de Edge Functions");
 
+requireTokens(legacy, [
+  "uses: ./.github/workflows/kinecheck-disaster-recovery-v2.yml",
+  "github.ref == 'refs/heads/main'",
+  "SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}",
+  "BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}",
+], "workflow histórico");
+assert.doesNotMatch(legacy, /pg_dump|pg_restore|upload-artifact/, "el workflow histórico debe reutilizar exclusivamente la recuperación v2");
 console.log("Disaster-recovery contract: PASS");
